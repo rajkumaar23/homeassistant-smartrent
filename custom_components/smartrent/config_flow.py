@@ -6,11 +6,12 @@ from typing import Any, Mapping, Optional
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.const import CONF_PASSWORD, CONF_TOKEN, CONF_USERNAME
+from homeassistant.core import callback
 from homeassistant.helpers import aiohttp_client
-from smartrent import async_login
 from smartrent.utils import InvalidAuthError
 
-from .const import DOMAIN
+from .auth import async_login_persistent
+from .const import CONF_TOTP_SECRET, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -19,6 +20,7 @@ SMARTRENT_SCHEMA = vol.Schema(
         vol.Required(CONF_USERNAME): str,
         vol.Required(CONF_PASSWORD): str,
         vol.Optional(CONF_TOKEN): str,
+        vol.Optional(CONF_TOTP_SECRET): str,
     }
 )
 
@@ -32,16 +34,38 @@ class SmartRentFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):  # type: i
             step_id=step_id, data_schema=SMARTRENT_SCHEMA, errors=errors or {}
         )
 
+    def _reauth_target_entry(self):
+        """Config entry currently in the reauth flow, if any."""
+        entry_id = (self.context or {}).get("entry_id")
+        if not entry_id:
+            return None
+        return self.hass.config_entries.async_get_entry(entry_id)
+
     async def _check_creds_input(
         self, user_input: Mapping[str, Any]
     ) -> Optional[dict[str, str]]:
         """Check to see if provided creds are accepted by SmartRent"""
         session = aiohttp_client.async_get_clientsession(self.hass)
+        totp_secret = user_input.get(CONF_TOTP_SECRET) or None
+        if not totp_secret:
+            # Reauth without a new key: keep unattended login if the entry
+            # (or its options) already has one.
+            entry = self._reauth_target_entry()
+            if entry is not None:
+                totp_secret = (
+                    entry.options.get(CONF_TOTP_SECRET)
+                    or entry.data.get(CONF_TOTP_SECRET)
+                    or None
+                )
         try:
             username = user_input[CONF_USERNAME]
             password = user_input[CONF_PASSWORD]
             tfa_token = user_input.get(CONF_TOKEN)
-            await async_login(username, password, session, tfa_token=tfa_token)
+            login_kwargs = {
+                "totp_secret": totp_secret,
+                "tfa_token": tfa_token,
+            }
+            await async_login_persistent(username, password, session, **login_kwargs)
         except InvalidAuthError as exc:
             _LOGGER.error(f"Invalid auth: {exc}")
             return {"base": "invalid_auth"}
@@ -65,11 +89,21 @@ class SmartRentFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):  # type: i
             return await self._show_form(step_id="reauth", errors=errors)
 
         if entry := await self.async_set_unique_id(self.unique_id):
-            self.hass.config_entries.async_update_entry(entry, data=user_input)
+            merged = dict(entry.data)
+            merged.update(
+                {k: v for k, v in user_input.items() if not (k == CONF_TOTP_SECRET and not (v or "").strip())}
+            )
+            self.hass.config_entries.async_update_entry(entry, data=merged)
             self.hass.async_create_task(
                 self.hass.config_entries.async_reload(entry.entry_id)
             )
             return self.async_abort(reason="reauth_successful")
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry):
+        """Options flow to store the 2FA enrollment key after initial setup."""
+        return SmartRentOptionsFlow(config_entry)
 
     async def async_step_user(self, user_input=None):
         """Handle the start of the config flow."""
@@ -85,3 +119,28 @@ class SmartRentFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):  # type: i
 
         _LOGGER.info("created entry!")
         return self.async_create_entry(title=user_input[CONF_USERNAME], data=user_input)
+
+
+class SmartRentOptionsFlow(config_entries.OptionsFlow):
+    """Manage the persistent-auth options of an existing SmartRent entry."""
+
+    def __init__(self, config_entry):
+        """Store entry reference."""
+        self._config_entry = config_entry
+
+    async def async_step_init(self, user_input=None):
+        """Show/apply the options form."""
+        if user_input is not None:
+            return self.async_create_entry(title="", data=user_input)
+
+        current = (
+            self._config_entry.options.get(CONF_TOTP_SECRET)
+            or self._config_entry.data.get(CONF_TOTP_SECRET)
+            or ""
+        )
+        schema = vol.Schema(
+            {
+                vol.Optional(CONF_TOTP_SECRET, default=current): str,
+            }
+        )
+        return self.async_show_form(step_id="init", data_schema=schema)

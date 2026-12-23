@@ -7,7 +7,8 @@
         "data": {
           "username": "Email",
           "password": "Password",
-          "token": "2fa Code (optional)"
+          "token": "2fa Code (optional)",
+          "totp_secret": "TOTP secret (base32, optional) \u2014 lets HA re-login unattended"
         }
       },
       "reauth": {
@@ -16,7 +17,8 @@
         "data": {
           "username": "Email",
           "password": "Password",
-          "token": "2fa Code (optional)"
+          "token": "2fa Code (optional)",
+          "totp_secret": "TOTP secret (base32, optional) \u2014 lets HA re-login unattended"
         }
       }
     },
@@ -27,6 +29,17 @@
     "abort": {
       "already_configured": "Already Configured Account",
       "reauth_successful": "Reauth worked!"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "SmartRent authentication",
+        "description": "Paste the base32 key from your SmartRent 2FA enrollment (the one scanned into your authenticator app, NOT a 6-digit code). Home Assistant then generates fresh codes on demand and survives restarts without a prompt.",
+        "data": {
+          "totp_secret": "TOTP secret (leave blank for manual codes)"
+        }
+      }
     }
   }
 }

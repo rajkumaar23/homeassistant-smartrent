@@ -2,15 +2,18 @@
   "domain": "smartrent",
   "name": "SmartRent",
   "codeowners": [
-    "@zacherythomas"
+    "@zacherythomas",
+    "@rajkumaar23"
   ],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/ZacheryThomas/homeassistant-smartrent",
+  "documentation": "https://github.com/rajkumaar23/homeassistant-smartrent",
   "iot_class": "cloud_push",
-  "issue_tracker": "https://github.com/ZacheryThomas/homeassistant-smartrent/issues",
+  "issue_tracker": "https://github.com/rajkumaar23/homeassistant-smartrent/issues",
   "requirements": [
-    "smartrent-py==0.5.2"
+    "smartrent-py==0.5.2",
+    "pyotp"
   ],
-  "version": "0.5.5"
+  "supports_options": true,
+  "version": "0.5.5+totp.1"
 }

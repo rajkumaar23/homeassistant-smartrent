@@ -1,31 +1,94 @@
 """
-Custom integration to integrate integration_blueprint with Home Assistant.
+Custom integration to integrate SmartRent with Home Assistant.
 
-For more details about this integration, please refer to
-https://github.com/custom-components/integration_blueprint
+Fork of https://github.com/ZacheryThomas/homeassistant-smartrent adding
+unattended re-authentication (see auth.py and README): live TOTP codes from
+the stored 2FA enrollment secret + refresh-token persistence across restarts.
 """
 import asyncio
 import logging
+import pathlib
+import time
 
 from aiohttp.client_exceptions import ClientConnectorError
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from smartrent import async_login
 from smartrent.api import API
 from smartrent.utils import InvalidAuthError
 
+from .auth import async_login_persistent
 from .const import (
     CONF_PASSWORD,
+    CONF_REFRESH_SAVED_AT,
+    CONF_REFRESH_TOKEN,
+    CONF_TOTP_SECRET,
     CONF_TOKEN,
     CONF_USERNAME,
     DOMAIN,
     PLATFORMS,
+    REFRESH_TOKEN_MAX_AGE_DAYS,
     STARTUP_MESSAGE,
+    TOTP_SECRET_FILE,
 )
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
+
+
+def _resolve_totp_secret(hass: HomeAssistant, entry: ConfigEntry):
+    """Locate the base32 TOTP secret: options, then entry data, then file.
+
+    The file fallback (<config dir>/smartrent-totp.txt, first non-comment
+    line) exists so the secret can be seeded onto the PVC without touching
+    the UI or the config entry storage.
+    """
+    secret = entry.options.get(CONF_TOTP_SECRET) or entry.data.get(
+        CONF_TOTP_SECRET
+    )
+    secret = str(secret).strip() if secret and str(secret).strip() else None
+    if secret is None:
+        path = pathlib.Path(hass.config.path(TOTP_SECRET_FILE))
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raw = ""
+        except OSError:
+            _LOGGER.warning("Could not read %s", path)
+            raw = ""
+        for line in raw.splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                secret = line
+                break
+    if secret and secret.isdigit() and len(secret) == 6:
+        # Common foot-gun: a one-time 6-digit code pasted instead of the
+        # base32 enrollment key. It can never survive a restart.
+        _LOGGER.error(
+            "The configured SmartRent TOTP value looks like a one-time "
+            "6-digit code, not the base32 enrollment key; unattended "
+            "re-login will not work. Check the value in integration "
+            "options or %s.",
+            TOTP_SECRET_FILE,
+        )
+    return secret
+
+
+def _usable_saved_refresh_token(entry: ConfigEntry):
+    """Return the persisted refresh token if it is recent enough to try."""
+    token = entry.data.get(CONF_REFRESH_TOKEN)
+    saved_at = entry.data.get(CONF_REFRESH_SAVED_AT)
+    if not token or not isinstance(saved_at, (int, float)):
+        return None
+    age_days = (time.time() - saved_at) / 86400
+    if age_days > REFRESH_TOKEN_MAX_AGE_DAYS:
+        _LOGGER.info(
+            "Saved SmartRent refresh token is %.0f days old; using password "
+            "login instead",
+            age_days,
+        )
+        return None
+    return token
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
@@ -37,10 +100,34 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     username = entry.data.get(CONF_USERNAME)
     password = entry.data.get(CONF_PASSWORD)
     tfa_token = entry.data.get(CONF_TOKEN)
+    totp_secret = _resolve_totp_secret(hass, entry)
+    initial_refresh_token = _usable_saved_refresh_token(entry)
+
+    async def _persist_tokens(access_token, refresh_token, exp_time):
+        """Persist the refresh token so the next boot skips password login.
+
+        Called on the event loop from TotpClient after successful token
+        fetches; only writes storage when the value actually changed.
+        """
+        data = dict(entry.data)
+        if (
+            data.get(CONF_REFRESH_TOKEN) == refresh_token
+            and data.get(CONF_REFRESH_SAVED_AT)
+        ):
+            return
+        data[CONF_REFRESH_TOKEN] = refresh_token
+        data[CONF_REFRESH_SAVED_AT] = int(time.time())
+        hass.config_entries.async_update_entry(entry, data=data)
 
     session = async_get_clientsession(hass)
+    login_kwargs = {
+        "totp_secret": totp_secret,
+        "tfa_token": tfa_token,
+        "initial_refresh_token": initial_refresh_token,
+        "on_tokens": _persist_tokens,
+    }
     try:
-        api = await async_login(username, password, session, tfa_token=tfa_token)
+        api = await async_login_persistent(username, password, session, **login_kwargs)
     except InvalidAuthError as exception:
         raise ConfigEntryAuthFailed("Credentials expired!") from exception
     except ClientConnectorError as exception:
@@ -66,12 +153,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             ]
         )
     )
-    api: API = hass.data[DOMAIN][entry.entry_id]
-    for device in api.get_device_list():
-        device.stop_updater()
+    api: API = hass.data[DOMAIN].get(entry.entry_id)
+    if api is not None:
+        for device in api.get_device_list():
+            device.stop_updater()
 
     if unloaded:
-        hass.data[DOMAIN].pop(entry.entry_id)
+        hass.data[DOMAIN].pop(entry.entry_id, None)
 
     return unloaded
 

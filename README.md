@@ -62,3 +62,38 @@ You should be able to search for SmartRent and then enter your email and passwor
 [commits-shield]: https://img.shields.io/github/commit-activity/y/zacherythomas/homeassistant-smartrent.svg?style=for-the-badge
 [commits]: https://github.com/zacherythomas/homeassistant-smartrent/commits/master
 [downloads-shield]: https://img.shields.io/github/downloads/zacherythomas/homeassistant-smartrent/total?color=green&style=for-the-badge
+
+## Fork changes (rajkumaar23) — persistent 2FA auth
+
+Upstream v0.5.5 cannot survive a Home Assistant restart on accounts with 2FA
+enabled: the setup flow freezes the 2FA code entered during (re)auth into the
+config entry, and SmartRent's `/api/v2/sessions` endpoint challenges every
+password login with a fresh TOTP requirement. On each restart HA logs
+`Invalid code` → `ConfigEntryAuthFailed` and the entry needs a **manual
+re-authentication with a live 6-digit code**. If no code is stored at all,
+`smartrent-py` falls back to a blocking `input()` prompt — inside HA's event
+loop.
+
+This fork keeps the same `custom_components/smartrent` layout but changes the
+auth path (`auth.py`, `__init__.py`, `config_flow.py`):
+
+1. **Live TOTP codes.** Configure the base32 key from your SmartRent 2FA
+   enrollment once (integration **Configure** options dialog, the optional
+   field on the setup/reauth forms, or `smartrent-totp.txt` in the HA config
+   directory — first non-comment line). `TotpClient` mints a fresh
+   `pyotp` code at *every* 2FA exchange, so re-logins never need a human.
+   A pasted 6-digit code instead of the base32 key is detected and logged.
+2. **Refresh-token persistence.** After each successful token fetch, the
+   `smartrent-py` refresh token (plus timestamp) is persisted to the config
+   entry (`sr_refresh_token`/`sr_refresh_saved_at`). On the next boot HA
+   authenticates via `POST /api/v2/tokens` and skips the password login
+   entirely; tokens older than 6 days (or a rejected token) fall back
+   automatically to the unattended password+TOTP login.
+3. **No `input()` deadlock.** With neither a secret nor a code configured the
+   client returns a dummy code so auth fails cleanly into HA's reauth flow.
+4. **Reauth keeps fork state.** The reauth step now *merges* submitted data
+   into the existing entry instead of replacing it, so persisted tokens and
+   the enrollment key survive manual re-auths.
+
+Validated against `smartrent-py==0.5.2` (pinned); other versions log a
+warning because `TotpClient` relies on the library's attribute layout.
