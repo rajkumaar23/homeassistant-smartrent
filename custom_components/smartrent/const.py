@@ -9,10 +9,10 @@ CONF_TOKEN = "token"
 # Base32 TOTP secret from the SmartRent 2FA enrollment (the key scanned into
 # an authenticator app). Stored on the config entry (data/options) or in the
 # fallback file below.
-CONF_TOTP_SECRET="***"
+CONF_TOTP_SECRET = "totp_secret"
 # Persisted smartrent-py refresh token + timestamp, so a HA restart can
 # re-authenticate via POST /api/v2/tokens without a password login.
-CONF_REFRESH_TOKEN="***"
+CONF_REFRESH_TOKEN = "sr_refresh_token"
 CONF_REFRESH_SAVED_AT = "sr_refresh_saved_at"
 # Fallback location for the TOTP secret when it must not live in the config
 # entry: first non-comment line of <HA config dir>/smartrent-totp.txt.
