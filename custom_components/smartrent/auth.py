@@ -43,6 +43,19 @@ PINNED_SMARTRENT_PY = "0.5.2"
 # upstream's input(), which blocks HA's event loop forever.
 _NO_TOKEN = "000000"
 
+
+def _resolve_installed_version() -> str:
+    try:
+        return pkg_version("smartrent-py")
+    except PackageNotFoundError:  # pragma: no cover
+        return "unknown"
+
+
+# Resolved at MODULE IMPORT time: HA imports custom integrations in the
+# ImportExecutor, so the dist-info reads stay off the event loop. Doing this
+# inside Client.__init__ tripped HA's loop detector (2026-12-23).
+_INSTALLED_SMARTRENT_PY = _resolve_installed_version()
+
 OnTokens = Callable[[Optional[str], str, Optional[int]], Awaitable[None]]
 
 
@@ -81,15 +94,11 @@ class TotpClient(Client):
             # via the refresh endpoint on the first API call.
             self._refresh_token = initial_refresh_token
 
-        try:
-            installed = pkg_version("smartrent-py")
-        except PackageNotFoundError:  # pragma: no cover
-            installed = "unknown"
-        if installed != PINNED_SMARTRENT_PY:
+        if _INSTALLED_SMARTRENT_PY != PINNED_SMARTRENT_PY:
             _LOGGER.warning(
                 "smartrent-py %s in use, but this integration is validated "
                 "against %s only — private-attribute hooks may drift",
-                installed,
+                _INSTALLED_SMARTRENT_PY,
                 PINNED_SMARTRENT_PY,
             )
 
