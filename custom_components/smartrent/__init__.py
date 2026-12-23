@@ -36,7 +36,18 @@ from .const import (
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
 
-def _resolve_totp_secret(hass: HomeAssistant, entry: ConfigEntry):
+def _read_secret_file(path):
+    """Blocking read — always invoked via hass.async_add_executor_job."""
+    try:
+        return pathlib.Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        _LOGGER.warning("Could not read %s", path)
+        return ""
+
+
+async def _resolve_totp_secret(hass: HomeAssistant, entry: ConfigEntry):
     """Locate the base32 TOTP secret: options, then entry data, then file.
 
     The file fallback (<config dir>/smartrent-totp.txt, first non-comment
@@ -48,14 +59,9 @@ def _resolve_totp_secret(hass: HomeAssistant, entry: ConfigEntry):
     )
     secret = str(secret).strip() if secret and str(secret).strip() else None
     if secret is None:
-        path = pathlib.Path(hass.config.path(TOTP_SECRET_FILE))
-        try:
-            raw = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            raw = ""
-        except OSError:
-            _LOGGER.warning("Could not read %s", path)
-            raw = ""
+        raw = await hass.async_add_executor_job(
+            _read_secret_file, hass.config.path(TOTP_SECRET_FILE)
+        )
         for line in raw.splitlines():
             line = line.strip()
             if line and not line.startswith("#"):
@@ -100,7 +106,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     username = entry.data.get(CONF_USERNAME)
     password = entry.data.get(CONF_PASSWORD)
     tfa_token = entry.data.get(CONF_TOKEN)
-    totp_secret = _resolve_totp_secret(hass, entry)
+    totp_secret = await _resolve_totp_secret(hass, entry)
     initial_refresh_token = _usable_saved_refresh_token(entry)
 
     async def _persist_tokens(access_token, refresh_token, exp_time):
