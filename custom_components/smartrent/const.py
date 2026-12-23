@@ -16,7 +16,7 @@ CONF_REFRESH_TOKEN = "sr_refresh_token"
 CONF_REFRESH_SAVED_AT = "sr_refresh_saved_at"
 # Fallback location for the TOTP secret when it must not live in the config
 # entry: first non-comment line of <HA config dir>/smartrent-totp.txt.
-TOTP_SECRET_FILE="smartr....txt"
+TOTP_SECRET_FILE = "smartrent-totp.txt"
 # Older persisted refresh tokens than this are not trusted at boot; go
 # straight to the (still unattended) password+TOTP login.
 REFRESH_TOKEN_MAX_AGE_DAYS = 6
