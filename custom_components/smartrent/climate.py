@@ -96,13 +96,18 @@ class SmartrentThermostat(ClimateEntity):
 
         return supports_features
 
+    # Native-unit API (HA climate contract): SmartRent's API reports
+    # Fahrenheit, so every temperature property below is expressed in
+    # native units and Home Assistant performs display conversion.
+    # Replaces the deprecated temperature_unit/current_temperature pair
+    # (HA 2026.12 flags them; removal scheduled for HA 2027.11).
     @property
-    def temperature_unit(self):
-        """Return the unit of measurement."""
+    def native_temperature_unit(self):
+        """Return the unit the device reports temperatures in."""
         return UnitOfTemperature.FAHRENHEIT
 
     @property
-    def current_temperature(self):
+    def native_current_temperature(self):
         return self.device.get_current_temp()
 
     @property
