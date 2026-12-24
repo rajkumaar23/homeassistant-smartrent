@@ -23,6 +23,7 @@ from smartrent.api import API
 from smartrent.utils import InvalidAuthError
 
 from .auth import async_login_persistent
+from .reload_guard import reload_state
 from .const import (
     CONF_PASSWORD,
     CONF_REFRESH_SAVED_AT,
@@ -107,6 +108,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         hass.data.setdefault(DOMAIN, {})
         _LOGGER.info(STARTUP_MESSAGE)
 
+    # Snapshot of configuration that justifies a reload (see reload_guard).
+    # Seeded BEFORE login so the token-persistence writes done during login
+    # are recognised as token-only by async_reload_entry.
+    reload_states = hass.data[DOMAIN].setdefault("_reload_states", {})
+    reload_states[entry.entry_id] = reload_state(entry.data, entry.options)
+
     username = entry.data.get(CONF_USERNAME)
     password = entry.data.get(CONF_PASSWORD)
     tfa_token = entry.data.get(CONF_TOKEN)
@@ -142,13 +149,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         raise ConfigEntryAuthFailed("Credentials expired!") from exception
     except (
         ClientConnectorError,
-        ContentTypeError,
         ServerTimeoutError,
         asyncio.TimeoutError,
     ) as exception:
-        # Transport-level failure or SmartRent/Cloudflare outage (e.g. a
-        # 503 HTML error page instead of JSON): keep the entry in a
-        # retryable state instead of a hard setup error.
+        # Transport-level failure or SmartRent/Cloudflare outage: keep the
+        # entry in a retryable state instead of a hard setup error.
+        raise ConfigEntryNotReady from exception
+    except ContentTypeError as exception:
+        # SmartRent/Cloudflare HTML error page instead of JSON (503 outage
+        # page or — seen 2026-12-24 — HTTP 429 rate limiting). Retryable;
+        # say so loudly for 429 so the backoff is visible in the log.
+        if getattr(exception, "status", None) == 429:
+            _LOGGER.warning(
+                "SmartRent API rate limited (HTTP 429); Home Assistant will "
+                "retry with backoff. Repeated 429s usually mean several "
+                "clients (Home Assistant, Homebridge, puck-key) are logging "
+                "into the same SmartRent account in a tight loop."
+            )
         raise ConfigEntryNotReady from exception
     except EOFError as exception:
         raise ConfigEntryAuthFailed("TFA not supplied. Please Reauth!") from exception
@@ -157,7 +174,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
-    entry.add_update_listener(async_reload_entry)
+    # Exactly one update listener per entry lifetime: async_on_unload removes
+    # it whenever HA unloads the entry (native reloads included), so the
+    # next setup adds a fresh one and duplicates can never accumulate.
+    unsub = entry.add_update_listener(async_reload_entry)
+    entry.async_on_unload(unsub)
     return True
 
 
@@ -178,11 +199,26 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     if unloaded:
         hass.data[DOMAIN].pop(entry.entry_id, None)
+        hass.data[DOMAIN].get("_reload_states", {}).pop(entry.entry_id, None)
 
     return unloaded
 
 
 async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload config entry."""
-    await async_unload_entry(hass, entry)
-    await async_setup_entry(hass, entry)
+    """Reload the config entry when its *configuration* actually changed.
+
+    Deliberately ignores token-persistence writes. Persisting the rotated
+    SmartRent refresh token fires this listener; reloading on it runs a new
+    login, which rotates the token again, which fires the listener again —
+    a self-sustaining storm (seen 2026-12-24: ~6,000 setups in 20 minutes)
+    that hit SmartRent's HTTP 429 rate limiter and left every SmartRent
+    entity unavailable. Real config changes (credentials, TOTP secret,
+    options) still go through HA's native reload, which owns the
+    unload/setup state machine instead of us calling it by hand.
+    """
+    reload_states = hass.data[DOMAIN].setdefault("_reload_states", {})
+    state = reload_state(entry.data, entry.options)
+    if reload_states.get(entry.entry_id) == state:
+        return  # token persistence write (or a no-op update): not a reload
+    reload_states[entry.entry_id] = state
+    await hass.config_entries.async_schedule_reload(entry.entry_id)

@@ -97,3 +97,18 @@ auth path (`auth.py`, `__init__.py`, `config_flow.py`):
 
 Validated against `smartrent-py==0.5.2` (pinned); other versions log a
 warning because `TotpClient` relies on the library's attribute layout.
+
+### v0.5.5-totp.5 — no reload storm on token persistence
+
+Upstream registers an update listener that reloads the entry on **any**
+config-entry change and calls unload+setup by hand. That is incompatible
+with this fork's refresh-token persistence: every login rotated the token,
+which fired the listener, which triggered the next login — a self-sustaining
+storm (seen 2026-12-24: ~6,000 setup attempts in 20 minutes) that hit
+SmartRent/Cloudflare's HTTP 429 rate limiter and left every SmartRent entity
+`unavailable`. The listener is now registered once per entry lifetime,
+ignores token-only data writes (`reload_guard.py`, unit-tested in
+`tests/test_reload_guard.py`), and routes real configuration changes through
+HA's native `async_schedule_reload()` instead of re-entering setup directly.
+HTTP 429 during login now logs an explicit warning naming the multi-client
+rate-limit cause.
