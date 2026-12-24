@@ -10,7 +10,11 @@ import logging
 import pathlib
 import time
 
-from aiohttp.client_exceptions import ClientConnectorError
+from aiohttp.client_exceptions import (
+    ClientConnectorError,
+    ContentTypeError,
+    ServerTimeoutError,
+)
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
@@ -136,7 +140,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         api = await async_login_persistent(username, password, session, **login_kwargs)
     except InvalidAuthError as exception:
         raise ConfigEntryAuthFailed("Credentials expired!") from exception
-    except ClientConnectorError as exception:
+    except (
+        ClientConnectorError,
+        ContentTypeError,
+        ServerTimeoutError,
+        asyncio.TimeoutError,
+    ) as exception:
+        # Transport-level failure or SmartRent/Cloudflare outage (e.g. a
+        # 503 HTML error page instead of JSON): keep the entry in a
+        # retryable state instead of a hard setup error.
         raise ConfigEntryNotReady from exception
     except EOFError as exception:
         raise ConfigEntryAuthFailed("TFA not supplied. Please Reauth!") from exception

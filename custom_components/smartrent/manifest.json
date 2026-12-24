@@ -15,5 +15,5 @@
     "pyotp"
   ],
   "supports_options": true,
-  "version": "0.5.5+totp.3"
+  "version": "0.5.5+totp.4"
 }

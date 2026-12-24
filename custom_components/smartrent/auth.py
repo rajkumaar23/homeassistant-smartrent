@@ -125,7 +125,30 @@ class TotpClient(Client):
         self.__dict__["_sr_tfa_token_static"] = value
 
     async def _async_refresh_token(self) -> None:
-        await super()._async_refresh_token()
+        try:
+            await super()._async_refresh_token()
+        except KeyError as err:
+            # smartrent-py 0.5.2 gap (utils.py): when a *saved* refresh
+            # token is rejected with "unauthorized", the email fallback it
+            # runs internally does NOT process the tfa_api_token challenge
+            # (only the no-refresh-token branch does), so the challenge
+            # response — which has neither "errors" nor "access_token" —
+            # dies on response["access_token"]. Drop the dead refresh token
+            # and redo the refresh: the library then takes the branch that
+            # asks _tfa_token (our live pyotp property) and login succeeds.
+            key = str(err.args[0]) if err.args else ""
+            if key not in ("access_token", "refresh_token", "expires"):
+                raise
+            _LOGGER.warning(
+                "Saved SmartRent refresh token was rejected and upstream's "
+                "email fallback cannot answer the 2FA challenge on that "
+                "path; dropping the refresh token and re-running the email "
+                "login with a live TOTP code."
+            )
+            self._refresh_token = None
+            self._token = None
+            self._token_exp_time = None
+            await super()._async_refresh_token()
         # Reached only on success (super raises InvalidAuthError otherwise).
         if self._sr_on_tokens and self._refresh_token:
             try:
